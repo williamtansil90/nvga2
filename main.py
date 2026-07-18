@@ -106,6 +106,12 @@ class VideoRequest(BaseModel):
     watermark:  str = Field("@username",  description="Teks watermark di bawah video")
     duration:   int = Field(7,            ge=3, le=60, description="Durasi video (detik)")
 
+    # ── Font judul & isi (opsional — default sama seperti sebelumnya) ──
+    title_font_size:   Optional[int] = Field(None, ge=12, le=120, description="Ukuran font judul (px); default 58")
+    summary_font_size: Optional[int] = Field(None, ge=12, le=120, description="Ukuran font isi (px); default 36")
+    title_style:       Optional[str]  = Field(None, description="Gaya font judul: regular|bold|italic|bold_italic; default bold")
+    summary_style:     Optional[str]  = Field(None, description="Gaya font isi: regular|bold|italic|bold_italic; default italic")
+
     # ── Warna ──
     accent_color:       str = Field("#FF0000", description="Warna aksen (garis + gradasi)")
     title_bg_color:     str = Field("#FFFFFF", description="Warna kotak judul")
@@ -127,6 +133,27 @@ class VideoRequest(BaseModel):
         if v is None or not str(v).strip():
             raise ValueError("judul dan isi wajib diisi")
         return str(v).strip()
+
+    @field_validator("title_font_size", "summary_font_size", mode="before")
+    @classmethod
+    def _normalize_font_size(cls, v, info):
+        if v is None or (isinstance(v, str) and not str(v).strip()):
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"{info.field_name} harus int, dapat: {v!r}") from e
+
+    @field_validator("title_style", "summary_style", mode="before")
+    @classmethod
+    def _normalize_style(cls, v, info):
+        if v is None or (isinstance(v, str) and not str(v).strip()):
+            return None
+        s = str(v).strip().lower().replace("-", "_")
+        valid = {"regular", "bold", "italic", "bold_italic"}
+        if s not in valid:
+            raise ValueError(f"{info.field_name} harus salah satu dari {sorted(valid)}, dapat: {v!r}")
+        return s
 
     @field_validator("image_x", "image_y", "title_x", "title_y",
                      "summary_x", "summary_y", mode="before")
@@ -205,34 +232,6 @@ def probe_streams(path: Path) -> dict[str, bool]:
     return {"has_video": "video" in types, "has_audio": "audio" in types}
 
 
-DEBUG_LOG = "/home/ubuntu/py/ve/.cursor/debug-920558.log"
-
-
-def _debug_log(location, message, data, hypothesis_id="F"):
-    # #region agent log
-    try:
-        import time
-
-        with open(DEBUG_LOG, "a", encoding="utf-8") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "sessionId": "920558",
-                        "timestamp": int(time.time() * 1000),
-                        "location": location,
-                        "message": message,
-                        "data": data,
-                        "hypothesisId": hypothesis_id,
-                        "runId": "post-fix",
-                    }
-                )
-                + "\n"
-            )
-    except OSError:
-        pass
-    # #endregion
-
-
 def resolve_bg_video_path(req: VideoRequest, tmpdir: Path) -> Optional[Path]:
     if req.bg_video_b64:
         candidate = tmpdir / "bg_video.mp4"
@@ -240,20 +239,8 @@ def resolve_bg_video_path(req: VideoRequest, tmpdir: Path) -> Optional[Path]:
         if raw:
             candidate.write_bytes(raw)
             streams = probe_streams(candidate)
-            _debug_log(
-                "main.py:resolve_bg_video_path",
-                "Probed uploaded bg media",
-                {"size": len(raw), **streams},
-                "F",
-            )
             if streams["has_video"]:
                 return candidate
-            _debug_log(
-                "main.py:resolve_bg_video_path",
-                "Uploaded bg has no video stream; using default",
-                {"fallback": str(DEFAULT_BG_VIDEO)},
-                "F",
-            )
     if DEFAULT_BG_VIDEO.is_file() and probe_streams(DEFAULT_BG_VIDEO)["has_video"]:
         return DEFAULT_BG_VIDEO
     return None
@@ -266,20 +253,8 @@ def resolve_audio_path(req: VideoRequest, tmpdir: Path) -> Optional[Path]:
         if raw:
             candidate.write_bytes(raw)
             streams = probe_streams(candidate)
-            _debug_log(
-                "main.py:resolve_audio_path",
-                "Probed uploaded audio media",
-                {"size": len(raw), **streams},
-                "F",
-            )
             if streams["has_audio"]:
                 return candidate
-            _debug_log(
-                "main.py:resolve_audio_path",
-                "Uploaded audio has no audio stream; using default",
-                {"fallback": str(DEFAULT_AUDIO)},
-                "F",
-            )
     if DEFAULT_AUDIO.is_file() and probe_streams(DEFAULT_AUDIO)["has_audio"]:
         return DEFAULT_AUDIO
     return None
@@ -295,6 +270,37 @@ def load_font(size: int, bold: bool = False, italic: bool = False):
             return ImageFont.load_default(size=size)
         except TypeError:
             return ImageFont.load_default()
+
+
+DEFAULT_TITLE_FONT_SIZE   = 58
+DEFAULT_SUMMARY_FONT_SIZE = 36
+DEFAULT_TITLE_STYLE       = "bold"
+DEFAULT_SUMMARY_STYLE     = "italic"
+TITLE_LINE_HEIGHT_RATIO   = 75 / 58
+SUMMARY_LINE_HEIGHT_RATIO = 50 / 36
+
+
+def parse_text_style(style: str) -> tuple[bool, bool]:
+    s = (style or "regular").strip().lower().replace("-", "_")
+    return s in ("bold", "bold_italic"), s in ("italic", "bold_italic")
+
+
+def line_height_for_font(font_size: int, ratio: float) -> int:
+    return max(1, int(round(font_size * ratio)))
+
+
+def resolve_title_font(req: VideoRequest) -> tuple[object, int, int, str]:
+    size = req.title_font_size if req.title_font_size is not None else DEFAULT_TITLE_FONT_SIZE
+    style = req.title_style if req.title_style is not None else DEFAULT_TITLE_STYLE
+    bold, italic = parse_text_style(style)
+    return load_font(size, bold=bold, italic=italic), line_height_for_font(size, TITLE_LINE_HEIGHT_RATIO), size, style
+
+
+def resolve_summary_font(req: VideoRequest) -> tuple[object, int, int, str]:
+    size = req.summary_font_size if req.summary_font_size is not None else DEFAULT_SUMMARY_FONT_SIZE
+    style = req.summary_style if req.summary_style is not None else DEFAULT_SUMMARY_STYLE
+    bold, italic = parse_text_style(style)
+    return load_font(size, bold=bold, italic=italic), line_height_for_font(size, SUMMARY_LINE_HEIGHT_RATIO), size, style
 
 
 def wrap_text_lines(draw: ImageDraw.ImageDraw, text: str, font, max_px: int) -> list[str]:
@@ -323,10 +329,7 @@ GAP_IMG_TITLE   = 60     # jarak gambar → kotak judul (sudah termasuk garis ak
 GAP_TITLE_SUM   = 50     # jarak kotak judul → ringkasan
 MIN_IMG_HEIGHT  = 380    # batas bawah saat auto-resize gambar agar konten muat
 
-# Tinggi blok internal yang harus sinkron dengan render_overlay():
-TITLE_LINE_H    = 75
 TITLE_PADDING   = 40
-SUMMARY_LINE_H  = 50
 
 
 def _measure_wrap_lines(text: str, font, max_w: int) -> int:
@@ -367,10 +370,13 @@ def compute_layout(
 
     iw, ih = _measure_article_image(article_image_bytes)
 
-    n_title   = _measure_wrap_lines(title,   load_font(58, bold=True),  W - 200)
-    n_summary = _measure_wrap_lines(summary, load_font(36, italic=True), W - 200)
-    title_box_h = (n_title * TITLE_LINE_H + TITLE_PADDING * 2) if n_title else 0
-    summary_h   = n_summary * SUMMARY_LINE_H
+    font_title, title_line_h, _, _ = resolve_title_font(req)
+    font_summary, summary_line_h, _, _ = resolve_summary_font(req)
+
+    n_title   = _measure_wrap_lines(title, font_title, W - 200)
+    n_summary = _measure_wrap_lines(summary, font_summary, W - 200)
+    title_box_h = (n_title * title_line_h + TITLE_PADDING * 2) if n_title else 0
+    summary_h   = n_summary * summary_line_h
 
     def total_height(image_h: int) -> int:
         h, prev = 0, None
@@ -528,9 +534,9 @@ def render_overlay(
             fill=(*accent, 255),
         )
 
-        font_title = load_font(58, bold=True)
+        font_title, title_line_h, _, _ = resolve_title_font(req)
         title_lines = wrap_text_lines(draw, title, font_title, W - 200)
-        box_h = len(title_lines) * TITLE_LINE_H + TITLE_PADDING * 2
+        box_h = len(title_lines) * title_line_h + TITLE_PADDING * 2
         box_w = W - 160
 
         draw.rectangle(
@@ -538,17 +544,18 @@ def render_overlay(
             fill=(*title_bg, 255),
         )
         for i, line in enumerate(title_lines):
-            ty = title_y + TITLE_PADDING + i * TITLE_LINE_H
+            ty = title_y + TITLE_PADDING + i * title_line_h
             draw.text((title_x + TITLE_PADDING, ty), line, font=font_title, fill=(*title_txt, 255))
 
     # ── 4. Teks Ringkasan ──────────────────────────────────────────────────
     summary_x = int(layout["summary_x"])
     summary_y = int(layout["summary_y"])
     if summary.strip():
-        font_summary = load_font(36, italic=True)
+        font_summary, summary_line_h, _, _ = resolve_summary_font(req)
+
         sum_lines = wrap_text_lines(draw, summary, font_summary, W - 200)
         for i, line in enumerate(sum_lines):
-            ty = summary_y + i * SUMMARY_LINE_H
+            ty = summary_y + i * summary_line_h
             draw.text((summary_x + 2, ty + 2), line, font=font_summary, fill=(0, 0, 0, 140))
             draw.text((summary_x, ty), line, font=font_summary, fill=(*summary_txt, 255))
 

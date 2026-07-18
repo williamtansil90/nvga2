@@ -51,6 +51,21 @@ def form_str(name: str, default: str) -> str:
     return val if val not in (None, "") else default
 
 
+def form_optional_int(name: str) -> int | None:
+    raw = request.form.get(name)
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def form_optional_str(name: str) -> str | None:
+    val = request.form.get(name)
+    return val if val not in (None, "") else None
+
+
 def form_pos(name: str, default: int):
     """
     Return 'auto' bila auto-layout aktif atau field kosong/berisi 'auto',
@@ -103,6 +118,19 @@ def generate():
         "summary_x":          form_pos("summary_x", 80),
         "summary_y":          form_pos("summary_y", 1580),
     }
+
+    title_font_size = form_optional_int("title_font_size")
+    summary_font_size = form_optional_int("summary_font_size")
+    title_style = form_optional_str("title_style")
+    summary_style = form_optional_str("summary_style")
+    if title_font_size is not None:
+        payload["title_font_size"] = title_font_size
+    if summary_font_size is not None:
+        payload["summary_font_size"] = summary_font_size
+    if title_style is not None:
+        payload["title_style"] = title_style
+    if summary_style is not None:
+        payload["summary_style"] = summary_style
 
     bg_b64    = file_to_b64(request.files.get("bg_video"))
     audio_b64 = file_to_b64(request.files.get("audio"))

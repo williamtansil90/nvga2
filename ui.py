@@ -102,8 +102,6 @@ def generate():
     """
     judul = (request.form.get("judul") or "").strip()
     isi = (request.form.get("isi") or "").strip()
-    if not judul:
-        return jsonify({"error": "Judul wajib diisi."}), 400
     if not isi:
         return jsonify({"error": "Isi wajib diisi."}), 400
 

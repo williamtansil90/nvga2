@@ -96,8 +96,8 @@ DEFAULT_AUDIO    = Path(os.getenv("AUDIO_DEFAULT",    str(MEDIA_DIR / "music.mp3
 
 # ─── Skema Pydantic ────────────────────────────────────────────────────────────
 class VideoRequest(BaseModel):
-    # ── Wajib ──
-    judul: str = Field(..., description="Judul berita / headline video")
+    # ── Wajib / opsional ──
+    judul: Optional[str] = Field("", description="Judul berita / headline video (opsional; kosong = tanpa judul)")
     isi:   str = Field(..., description="Isi / ringkasan teks yang ditampilkan di video")
 
     # ── Media (opsional, base64 dengan/tanpa data-URL prefix) ──
@@ -137,11 +137,18 @@ class VideoRequest(BaseModel):
     summary_x: Union[int, str] = Field("auto", description="Posisi X ringkasan — int atau 'auto'")
     summary_y: Union[int, str] = Field("auto", description="Posisi Y ringkasan — int atau 'auto'")
 
-    @field_validator("judul", "isi", mode="before")
+    @field_validator("judul", mode="before")
     @classmethod
-    def _normalize_text(cls, v):
+    def _normalize_judul(cls, v):
+        if v is None:
+            return ""
+        return str(v).strip()
+
+    @field_validator("isi", mode="before")
+    @classmethod
+    def _normalize_isi(cls, v):
         if v is None or not str(v).strip():
-            raise ValueError("judul dan isi wajib diisi")
+            raise ValueError("isi wajib diisi")
         return str(v).strip()
 
     @field_validator("summary_text_align", mode="before")
@@ -1107,7 +1114,7 @@ async def generate_video(req: VideoRequest):
         bg_video_path = resolve_bg_video_path(req, tmpdir)
         audio_path = resolve_audio_path(req, tmpdir)
 
-        title = req.judul
+        title = req.judul or ""
         summary = req.isi
         image_bytes = decode_b64(req.image_b64)
         layout = compute_layout(image_bytes, title, summary, req)

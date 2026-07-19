@@ -9,7 +9,7 @@ services:
     labels:
       org.opencontainers.image.title: "News Video Generator [ALPHA] — API"
     ports:
-      - "${API_PORT:-8001}:8001"
+      - "${API_PORT:-8301}:8301"
     environment:
       BG_VIDEO_DEFAULT: ${BG_VIDEO_DEFAULT:-/app/media/background-video.mp4}
       AUDIO_DEFAULT: ${AUDIO_DEFAULT:-/app/media/music.mp3}
@@ -18,7 +18,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/')\"",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8301/')\"",
         ]
       interval: 30s
       timeout: 10s
@@ -33,9 +33,9 @@ services:
     labels:
       org.opencontainers.image.title: "News Video Generator [ALPHA] — UI"
     ports:
-      - "${UI_PORT:-5001}:5001"
+      - "${UI_PORT:-5301}:5301"
     environment:
-      API_URL: http://api:8001
+      API_URL: http://api:8301
     volumes:
       - ui-outputs:/app/static/outputs
     depends_on:

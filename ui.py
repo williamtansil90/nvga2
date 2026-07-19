@@ -5,9 +5,9 @@ News Breaking Video — Flask UI
 UI sederhana yang memanggil API FastAPI di main.py (`POST /generate-video`).
 
 Jalankan:
-    1) Terminal 1 → python main.py           (FastAPI, port 8001)
-    2) Terminal 2 → python ui.py             (Flask UI, port 5001)
-    3) Buka       → http://localhost:5001
+    1) Terminal 1 → python main.py           (FastAPI, port 8301)
+    2) Terminal 2 → python ui.py             (Flask UI, port 5301)
+    3) Buka       → http://localhost:5301
 """
 
 import base64
@@ -19,9 +19,9 @@ import httpx
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
 # ─── Konfigurasi ───────────────────────────────────────────────────────────────
-API_URL        = os.getenv("API_URL", "http://localhost:8001")
+API_URL        = os.getenv("API_URL", "http://localhost:8301")
 HOST           = os.getenv("UI_HOST", "0.0.0.0")
-PORT           = int(os.getenv("UI_PORT", "5001"))
+PORT           = int(os.getenv("UI_PORT", "5301"))
 OUTPUT_DIR = Path(__file__).parent / "static" / "outputs"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 

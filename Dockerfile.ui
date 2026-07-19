@@ -12,10 +12,10 @@ COPY static/ static/
 RUN mkdir -p static/outputs
 
 ENV UI_HOST=0.0.0.0 \
-    UI_PORT=5001 \
+    UI_PORT=5301 \
     FLASK_DEBUG=0 \
-    API_URL=http://api:8001
+    API_URL=http://api:8301
 
-EXPOSE 5001
+EXPOSE 5301
 
 CMD ["python", "ui.py"]

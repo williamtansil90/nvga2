@@ -127,6 +127,7 @@ class VideoRequest(BaseModel):
     summary_bg_color:   str = Field("#000000", description="Warna kotak background isi")
     summary_bg_padding: Optional[int] = Field(None, ge=0, le=120, description="Padding kotak isi (px); default 20")
     isi_html:           Optional[bool] = Field(None, description="Parse tag HTML pada isi (warna font, br, dll.)")
+    summary_text_align: Optional[str] = Field(None, description="Perataan teks isi: left|center|right|justify; default left")
 
     # ── Posisi elemen (koordinat canvas 1080×1920; bisa int atau "auto") ──
     image_x:   Union[int, str] = Field("auto", description="Posisi X foto artikel — int atau 'auto'")
@@ -142,6 +143,17 @@ class VideoRequest(BaseModel):
         if v is None or not str(v).strip():
             raise ValueError("judul dan isi wajib diisi")
         return str(v).strip()
+
+    @field_validator("summary_text_align", mode="before")
+    @classmethod
+    def _normalize_summary_text_align(cls, v):
+        if v is None or (isinstance(v, str) and not str(v).strip()):
+            return None
+        s = str(v).strip().lower()
+        valid = {"left", "center", "right", "justify"}
+        if s not in valid:
+            raise ValueError(f"summary_text_align harus salah satu dari {sorted(valid)}, dapat: {v!r}")
+        return s
 
     @field_validator("summary_bg_padding", mode="before")
     @classmethod
@@ -308,7 +320,8 @@ def load_font(size: int, bold: bool = False, italic: bool = False):
 DEFAULT_TITLE_FONT_SIZE   = 58
 DEFAULT_SUMMARY_FONT_SIZE = 36
 DEFAULT_TITLE_STYLE       = "bold"
-DEFAULT_SUMMARY_STYLE     = "italic"
+DEFAULT_SUMMARY_STYLE       = "italic"
+DEFAULT_SUMMARY_TEXT_ALIGN  = "left"
 DEFAULT_SUMMARY_BG_PADDING  = 20
 SUMMARY_BG_ALPHA          = 210
 TITLE_LINE_HEIGHT_RATIO   = 75 / 58
@@ -342,6 +355,12 @@ def summary_bg_padding(req: VideoRequest) -> int:
 
 def isi_html_enabled(req: VideoRequest) -> bool:
     return bool(req.isi_html)
+
+
+def resolve_summary_text_align(req: VideoRequest) -> str:
+    if req.summary_text_align is not None:
+        return req.summary_text_align
+    return DEFAULT_SUMMARY_TEXT_ALIGN
 
 
 def parse_color_value(value: str) -> tuple[int, int, int]:
@@ -542,6 +561,50 @@ def summary_block_height(n_lines: int, line_h: int, req: VideoRequest) -> int:
     return n_lines * line_h + pad * 2
 
 
+def _measure_line_width(
+    draw: ImageDraw.ImageDraw,
+    line_runs: list[TextRun],
+    req: VideoRequest,
+    font_size: int,
+) -> float:
+    total = 0.0
+    for run in line_runs:
+        if run.text:
+            total += draw.textlength(run.text, font=_run_font(req, run, font_size))
+    return total
+
+
+def _count_justify_spaces(line_runs: list[TextRun]) -> int:
+    count = 0
+    for i, run in enumerate(line_runs):
+        if not run.text or not run.text.isspace() or "\n" in run.text:
+            continue
+        has_word_before = any(
+            line_runs[j].text and not line_runs[j].text.isspace()
+            for j in range(i)
+        )
+        has_word_after = any(
+            line_runs[j].text and not line_runs[j].text.isspace()
+            for j in range(i + 1, len(line_runs))
+        )
+        if has_word_before and has_word_after:
+            count += 1
+    return count
+
+
+def _line_start_x(
+    align: str,
+    area_x: int,
+    area_w: float,
+    line_w: float,
+) -> float:
+    if align == "center":
+        return area_x + max(0.0, (area_w - line_w) / 2)
+    if align == "right":
+        return area_x + max(0.0, area_w - line_w)
+    return float(area_x)
+
+
 def draw_summary_text(
     draw: ImageDraw.ImageDraw,
     summary: str,
@@ -550,10 +613,15 @@ def draw_summary_text(
     summary_y: int,
     line_h: int,
     max_w: int,
+    text_area_x: int | None = None,
+    text_area_w: int | None = None,
 ) -> int:
     """Render teks isi; kembalikan jumlah baris."""
     summary_txt = hex_to_rgb(req.summary_text_color)
     font_size = req.summary_font_size if req.summary_font_size is not None else DEFAULT_SUMMARY_FONT_SIZE
+    align = resolve_summary_text_align(req)
+    area_x = summary_x if text_area_x is None else text_area_x
+    area_w = float(max_w if text_area_w is None else text_area_w)
 
     if isi_html_enabled(req):
         runs = parse_isi_html(summary, summary_txt)
@@ -564,18 +632,35 @@ def draw_summary_text(
             *_summary_base_style(req),
         )
         plain_lines = wrap_text_lines(draw, summary, font, max_w)
-        lines = [[TextRun(line, summary_txt)] for line in plain_lines]
+        lines = [
+            [TextRun(part, summary_txt) for part in re.split(r"(\s+)", line) if part]
+            for line in plain_lines
+        ]
 
     for i, line_runs in enumerate(lines):
         ty = summary_y + i * line_h
-        cx = summary_x
+        line_w = _measure_line_width(draw, line_runs, req, font_size)
+        is_last = i == len(lines) - 1
+        use_justify = align == "justify" and not is_last and len(lines) > 1
+        effective_align = "left" if use_justify else align
+        cx = _line_start_x(effective_align, area_x, area_w, line_w)
+        extra_per_space = 0.0
+        if use_justify:
+            space_count = _count_justify_spaces(line_runs)
+            extra = area_w - line_w
+            if space_count > 0 and extra > 0:
+                extra_per_space = extra / space_count
+
         for run in line_runs:
             if not run.text:
                 continue
             font = _run_font(req, run, font_size)
             draw.text((cx + 2, ty + 2), run.text, font=font, fill=(0, 0, 0, 140))
             draw.text((cx, ty), run.text, font=font, fill=(*run.color, 255))
-            cx += draw.textlength(run.text, font=font)
+            advance = draw.textlength(run.text, font=font)
+            if use_justify and run.text.isspace() and "\n" not in run.text:
+                advance += extra_per_space
+            cx += advance
 
     return len(lines)
 
@@ -857,6 +942,8 @@ def render_overlay(
         n_lines = measure_summary_lines(summary, req, font_summary, max_w)
         block_h = summary_block_height(n_lines, summary_line_h, req)
         text_y = summary_y + pad
+        text_area_x = summary_x + pad if pad else None
+        text_area_w = max(1, summary_box_w - pad * 2) if pad else None
 
         if summary_bg_enabled(req):
             summary_bg = hex_to_rgb(req.summary_bg_color)
@@ -867,6 +954,8 @@ def render_overlay(
 
         draw_summary_text(
             draw, summary, req, summary_x, text_y, summary_line_h, max_w,
+            text_area_x=text_area_x,
+            text_area_w=text_area_w,
         )
 
     # ── 5. Watermark ───────────────────────────────────────────────────────

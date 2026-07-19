@@ -45,7 +45,7 @@ def form_int(name: str, default: int) -> int:
     except (TypeError, ValueError):
         return default
 
-
+12
 def form_str(name: str, default: str) -> str:
     val = request.form.get(name)
     return val if val not in (None, "") else default
@@ -129,6 +129,7 @@ def generate():
     summary_font_size = form_optional_int("summary_font_size")
     title_style = form_optional_str("title_style")
     summary_style = form_optional_str("summary_style")
+    summary_text_align = form_optional_str("summary_text_align")
     if title_font_size is not None:
         payload["title_font_size"] = title_font_size
     if summary_font_size is not None:
@@ -137,6 +138,8 @@ def generate():
         payload["title_style"] = title_style
     if summary_style is not None:
         payload["summary_style"] = summary_style
+    if summary_text_align is not None:
+        payload["summary_text_align"] = summary_text_align
 
     summary_bg = form_optional_bool("summary_bg_enabled")
     isi_html = form_optional_bool("isi_html")

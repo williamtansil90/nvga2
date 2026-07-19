@@ -256,7 +256,14 @@
             <div>
               <label for="isi">Isi / Ringkasan</label>
               <textarea id="isi" name="isi" rows="4" required
-                        placeholder="Teks ringkasan yang ditampilkan di video..."></textarea>
+                        placeholder="Teks ringkasan. Centang HTML untuk tag warna, contoh: Merah: &lt;font color=&quot;#FF0000&quot;&gt;teks&lt;/font&gt;"></textarea>
+              <div class="auto-toggle" style="margin-top:10px;">
+                <input type="checkbox" id="isi_html" name="isi_html" />
+                <div>
+                  <label for="isi_html">Isi HTML — parse tag warna font</label>
+                  <div class="desc">Mendukung &lt;font color&gt;, &lt;span style="color:"&gt;, &lt;b&gt;, &lt;i&gt;, &lt;br&gt;</div>
+                </div>
+              </div>
             </div>
             <div class="row cols-3">
               <div>
@@ -335,6 +342,26 @@
                 <input type="text" name="canvas_bg_color" value="#000000" data-color />
                 <input type="color" value="#000000" />
               </div>
+            </div>
+          </div>
+          <div class="row cols-3" style="margin-top:14px;">
+            <div class="auto-toggle">
+              <input type="checkbox" id="summary_bg_enabled" name="summary_bg_enabled" />
+              <div>
+                <label for="summary_bg_enabled">Kotak background isi</label>
+                <div class="desc">Tambahkan blok warna di belakang teks ringkasan</div>
+              </div>
+            </div>
+            <div>
+              <label>Warna BG Isi</label>
+              <div class="color-field">
+                <input type="text" name="summary_bg_color" value="#000000" data-color />
+                <input type="color" value="#000000" />
+              </div>
+            </div>
+            <div>
+              <label>Padding BG isi</label>
+              <input type="number" name="summary_bg_padding" min="0" max="120" placeholder="20 (default)" />
             </div>
           </div>
         </div>

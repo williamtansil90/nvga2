@@ -66,6 +66,12 @@ def form_optional_str(name: str) -> str | None:
     return val if val not in (None, "") else None
 
 
+def form_optional_bool(name: str) -> bool | None:
+    if name not in request.form:
+        return None
+    return request.form.get(name) == "on"
+
+
 def form_pos(name: str, default: int):
     """
     Return 'auto' bila auto-layout aktif atau field kosong/berisi 'auto',
@@ -131,6 +137,19 @@ def generate():
         payload["title_style"] = title_style
     if summary_style is not None:
         payload["summary_style"] = summary_style
+
+    summary_bg = form_optional_bool("summary_bg_enabled")
+    isi_html = form_optional_bool("isi_html")
+    summary_bg_padding = form_optional_int("summary_bg_padding")
+    if summary_bg is not None:
+        payload["summary_bg_enabled"] = summary_bg
+    if isi_html is not None:
+        payload["isi_html"] = isi_html
+    if summary_bg_padding is not None:
+        payload["summary_bg_padding"] = summary_bg_padding
+    summary_bg_color = form_optional_str("summary_bg_color")
+    if summary_bg_color is not None:
+        payload["summary_bg_color"] = summary_bg_color
 
     bg_b64    = file_to_b64(request.files.get("bg_video"))
     audio_b64 = file_to_b64(request.files.get("audio"))

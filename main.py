@@ -13,6 +13,9 @@ import base64
 import binascii
 import io
 import json
+import re
+from dataclasses import dataclass
+from html.parser import HTMLParser
 import os
 import shutil
 import subprocess
@@ -119,6 +122,12 @@ class VideoRequest(BaseModel):
     summary_text_color: str = Field("#FFFFFF", description="Warna teks ringkasan")
     canvas_bg_color:    str = Field("#000000", description="Warna background (jika tanpa video)")
 
+    # ── Kotak background isi & HTML (opsional) ──
+    summary_bg_enabled: Optional[bool] = Field(None, description="Aktifkan kotak background di teks isi")
+    summary_bg_color:   str = Field("#000000", description="Warna kotak background isi")
+    summary_bg_padding: Optional[int] = Field(None, ge=0, le=120, description="Padding kotak isi (px); default 20")
+    isi_html:           Optional[bool] = Field(None, description="Parse tag HTML pada isi (warna font, br, dll.)")
+
     # ── Posisi elemen (koordinat canvas 1080×1920; bisa int atau "auto") ──
     image_x:   Union[int, str] = Field("auto", description="Posisi X foto artikel — int atau 'auto'")
     image_y:   Union[int, str] = Field("auto", description="Posisi Y foto artikel — int atau 'auto'")
@@ -133,6 +142,30 @@ class VideoRequest(BaseModel):
         if v is None or not str(v).strip():
             raise ValueError("judul dan isi wajib diisi")
         return str(v).strip()
+
+    @field_validator("summary_bg_padding", mode="before")
+    @classmethod
+    def _normalize_summary_bg_padding(cls, v):
+        if v is None or (isinstance(v, str) and not str(v).strip()):
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"summary_bg_padding harus int, dapat: {v!r}") from e
+
+    @field_validator("summary_bg_enabled", "isi_html", mode="before")
+    @classmethod
+    def _normalize_optional_bool(cls, v):
+        if v is None or (isinstance(v, str) and not str(v).strip()):
+            return None
+        if isinstance(v, bool):
+            return v
+        s = str(v).strip().lower()
+        if s in ("1", "true", "yes", "on"):
+            return True
+        if s in ("0", "false", "no", "off"):
+            return False
+        raise ValueError(f"Harus boolean, dapat: {v!r}")
 
     @field_validator("title_font_size", "summary_font_size", mode="before")
     @classmethod
@@ -276,8 +309,275 @@ DEFAULT_TITLE_FONT_SIZE   = 58
 DEFAULT_SUMMARY_FONT_SIZE = 36
 DEFAULT_TITLE_STYLE       = "bold"
 DEFAULT_SUMMARY_STYLE     = "italic"
+DEFAULT_SUMMARY_BG_PADDING  = 20
+SUMMARY_BG_ALPHA          = 210
 TITLE_LINE_HEIGHT_RATIO   = 75 / 58
 SUMMARY_LINE_HEIGHT_RATIO = 50 / 36
+SUMMARY_MARGIN_X          = 80
+SUMMARY_TEXT_MAX_W        = CANVAS_W - 200
+
+NAMED_COLORS = {
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+    "red": (255, 0, 0),
+    "green": (0, 128, 0),
+    "blue": (0, 0, 255),
+    "yellow": (255, 255, 0),
+    "orange": (255, 165, 0),
+    "purple": (128, 0, 128),
+    "gray": (128, 128, 128),
+    "grey": (128, 128, 128),
+}
+
+
+def summary_bg_enabled(req: VideoRequest) -> bool:
+    return bool(req.summary_bg_enabled)
+
+
+def summary_bg_padding(req: VideoRequest) -> int:
+    if req.summary_bg_padding is not None:
+        return req.summary_bg_padding
+    return DEFAULT_SUMMARY_BG_PADDING
+
+
+def isi_html_enabled(req: VideoRequest) -> bool:
+    return bool(req.isi_html)
+
+
+def parse_color_value(value: str) -> tuple[int, int, int]:
+    """Parse warna dari #hex, rgb(), atau nama CSS."""
+    raw = (value or "").strip()
+    if not raw:
+        return (255, 255, 255)
+    lower = raw.lower()
+    if lower in NAMED_COLORS:
+        return NAMED_COLORS[lower]
+    if lower.startswith("#"):
+        return hex_to_rgb(lower)
+    rgb_match = re.match(
+        r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)",
+        lower,
+    )
+    if rgb_match:
+        return tuple(int(rgb_match.group(i)) for i in range(1, 4))
+    return hex_to_rgb(raw) if raw.startswith("#") else NAMED_COLORS.get(lower, (255, 255, 255))
+
+
+def parse_css_color(style: str) -> tuple[int, int, int]:
+    match = re.search(r"color\s*:\s*([^;]+)", style, re.IGNORECASE)
+    if match:
+        return parse_color_value(match.group(1).strip())
+    return parse_color_value(style)
+
+
+@dataclass
+class TextRun:
+    text: str
+    color: tuple[int, int, int]
+    bold: bool = False
+    italic: bool = False
+
+
+class InlineHtmlParser(HTMLParser):
+    """Parser HTML inline sederhana untuk teks isi (warna, br, bold/italic)."""
+
+    def __init__(self, default_color: tuple[int, int, int]):
+        super().__init__(convert_charrefs=True)
+        self.runs: list[TextRun] = []
+        self.stack: list[dict] = [{
+            "color": default_color,
+            "bold": False,
+            "italic": False,
+        }]
+
+    def _style(self) -> dict:
+        return self.stack[-1]
+
+    def _emit(self, text: str) -> None:
+        if not text:
+            return
+        style = self._style()
+        self.runs.append(TextRun(
+            text=text,
+            color=style["color"],
+            bold=style["bold"],
+            italic=style["italic"],
+        ))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag == "br":
+            self._emit("\n")
+            return
+
+        style = {**self._style()}
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+
+        if tag in ("b", "strong"):
+            style["bold"] = True
+        elif tag in ("i", "em"):
+            style["italic"] = True
+        elif tag == "font":
+            if "color" in attr_map:
+                style["color"] = parse_color_value(attr_map["color"])
+        elif tag == "span":
+            if "style" in attr_map:
+                style["color"] = parse_css_color(attr_map["style"])
+            elif "color" in attr_map:
+                style["color"] = parse_color_value(attr_map["color"])
+
+        if tag in ("font", "span", "b", "strong", "i", "em"):
+            self.stack.append(style)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "br":
+            return
+        if tag in ("font", "span", "b", "strong", "i", "em") and len(self.stack) > 1:
+            self.stack.pop()
+
+    def handle_data(self, data: str) -> None:
+        self._emit(data)
+
+
+def parse_isi_html(text: str, default_color: tuple[int, int, int]) -> list[TextRun]:
+    parser = InlineHtmlParser(default_color)
+    try:
+        parser.feed(text)
+        parser.close()
+    except Exception:
+        return [TextRun(text=text, color=default_color)]
+    if not parser.runs:
+        return [TextRun(text="", color=default_color)]
+    return parser.runs
+
+
+def _summary_base_style(req: VideoRequest) -> tuple[bool, bool]:
+    style = req.summary_style if req.summary_style is not None else DEFAULT_SUMMARY_STYLE
+    return parse_text_style(style)
+
+
+def _run_font(req: VideoRequest, run: TextRun, font_size: int):
+    base_bold, base_italic = _summary_base_style(req)
+    return load_font(
+        font_size,
+        bold=base_bold or run.bold,
+        italic=base_italic or run.italic,
+    )
+
+
+def _tokenize_runs(runs: list[TextRun]) -> list[TextRun]:
+    tokens: list[TextRun] = []
+    for run in runs:
+        if not run.text:
+            continue
+        for part in re.split(r"(\s+|\n)", run.text):
+            if part:
+                tokens.append(TextRun(part, run.color, run.bold, run.italic))
+    return tokens
+
+
+def wrap_styled_runs(
+    draw: ImageDraw.ImageDraw,
+    runs: list[TextRun],
+    req: VideoRequest,
+    max_px: int,
+) -> list[list[TextRun]]:
+    font_size = req.summary_font_size if req.summary_font_size is not None else DEFAULT_SUMMARY_FONT_SIZE
+    tokens = _tokenize_runs(runs)
+    lines: list[list[TextRun]] = []
+    current: list[TextRun] = []
+    current_w = 0.0
+
+    def flush_line() -> None:
+        nonlocal current, current_w
+        trimmed = list(current)
+        while trimmed and trimmed[-1].text.isspace() and "\n" not in trimmed[-1].text:
+            trimmed.pop()
+        lines.append(trimmed)
+        current = []
+        current_w = 0.0
+
+    for tok in tokens:
+        if "\n" in tok.text:
+            flush_line()
+            continue
+        font = _run_font(req, tok, font_size)
+        w = draw.textlength(tok.text, font=font)
+        if tok.text.isspace():
+            if current and current_w + w <= max_px:
+                current.append(tok)
+                current_w += w
+            continue
+        if current and current_w + w > max_px:
+            flush_line()
+        current.append(tok)
+        current_w += w
+
+    flush_line()
+    return lines or [[TextRun("", hex_to_rgb(req.summary_text_color))]]
+
+
+def measure_summary_lines(
+    summary: str,
+    req: VideoRequest,
+    font,
+    max_w: int,
+) -> int:
+    if not summary or not summary.strip():
+        return 0
+    tmp = Image.new("RGBA", (1, 1))
+    draw = ImageDraw.Draw(tmp)
+    if isi_html_enabled(req):
+        default_color = hex_to_rgb(req.summary_text_color)
+        runs = parse_isi_html(summary, default_color)
+        return len(wrap_styled_runs(draw, runs, req, max_w))
+    return len(wrap_text_lines(draw, summary, font, max_w))
+
+
+def summary_block_height(n_lines: int, line_h: int, req: VideoRequest) -> int:
+    if n_lines <= 0:
+        return 0
+    pad = summary_bg_padding(req) if summary_bg_enabled(req) else 0
+    return n_lines * line_h + pad * 2
+
+
+def draw_summary_text(
+    draw: ImageDraw.ImageDraw,
+    summary: str,
+    req: VideoRequest,
+    summary_x: int,
+    summary_y: int,
+    line_h: int,
+    max_w: int,
+) -> int:
+    """Render teks isi; kembalikan jumlah baris."""
+    summary_txt = hex_to_rgb(req.summary_text_color)
+    font_size = req.summary_font_size if req.summary_font_size is not None else DEFAULT_SUMMARY_FONT_SIZE
+
+    if isi_html_enabled(req):
+        runs = parse_isi_html(summary, summary_txt)
+        lines = wrap_styled_runs(draw, runs, req, max_w)
+    else:
+        font = load_font(
+            font_size,
+            *_summary_base_style(req),
+        )
+        plain_lines = wrap_text_lines(draw, summary, font, max_w)
+        lines = [[TextRun(line, summary_txt)] for line in plain_lines]
+
+    for i, line_runs in enumerate(lines):
+        ty = summary_y + i * line_h
+        cx = summary_x
+        for run in line_runs:
+            if not run.text:
+                continue
+            font = _run_font(req, run, font_size)
+            draw.text((cx + 2, ty + 2), run.text, font=font, fill=(0, 0, 0, 140))
+            draw.text((cx, ty), run.text, font=font, fill=(*run.color, 255))
+            cx += draw.textlength(run.text, font=font)
+
+    return len(lines)
 
 
 def parse_text_style(style: str) -> tuple[bool, bool]:
@@ -374,9 +674,9 @@ def compute_layout(
     font_summary, summary_line_h, _, _ = resolve_summary_font(req)
 
     n_title   = _measure_wrap_lines(title, font_title, W - 200)
-    n_summary = _measure_wrap_lines(summary, font_summary, W - 200)
+    n_summary = measure_summary_lines(summary, req, font_summary, SUMMARY_TEXT_MAX_W)
     title_box_h = (n_title * title_line_h + TITLE_PADDING * 2) if n_title else 0
-    summary_h   = n_summary * summary_line_h
+    summary_h   = summary_block_height(n_summary, summary_line_h, req)
 
     def total_height(image_h: int) -> int:
         h, prev = 0, None
@@ -470,7 +770,6 @@ def render_overlay(
     accent     = hex_to_rgb(req.accent_color)
     title_bg   = hex_to_rgb(req.title_bg_color)
     title_txt  = hex_to_rgb(req.title_text_color)
-    summary_txt = hex_to_rgb(req.summary_text_color)
 
     # ── 1. Foto Artikel ───────────────────────────────────────────────────
     iw = int(layout.get("image_w", 0))
@@ -552,12 +851,23 @@ def render_overlay(
     summary_y = int(layout["summary_y"])
     if summary.strip():
         font_summary, summary_line_h, _, _ = resolve_summary_font(req)
+        pad = summary_bg_padding(req) if summary_bg_enabled(req) else 0
+        max_w = SUMMARY_TEXT_MAX_W
+        summary_box_w = W - summary_x - SUMMARY_MARGIN_X
+        n_lines = measure_summary_lines(summary, req, font_summary, max_w)
+        block_h = summary_block_height(n_lines, summary_line_h, req)
+        text_y = summary_y + pad
 
-        sum_lines = wrap_text_lines(draw, summary, font_summary, W - 200)
-        for i, line in enumerate(sum_lines):
-            ty = summary_y + i * summary_line_h
-            draw.text((summary_x + 2, ty + 2), line, font=font_summary, fill=(0, 0, 0, 140))
-            draw.text((summary_x, ty), line, font=font_summary, fill=(*summary_txt, 255))
+        if summary_bg_enabled(req):
+            summary_bg = hex_to_rgb(req.summary_bg_color)
+            draw.rectangle(
+                [summary_x, summary_y, summary_x + summary_box_w, summary_y + block_h],
+                fill=(*summary_bg, SUMMARY_BG_ALPHA),
+            )
+
+        draw_summary_text(
+            draw, summary, req, summary_x, text_y, summary_line_h, max_w,
+        )
 
     # ── 5. Watermark ───────────────────────────────────────────────────────
     font_wm = load_font(32, bold=True)
